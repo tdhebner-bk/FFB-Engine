@@ -49,6 +49,7 @@
   img.logo, .logo.fallback { width: 38px; height: 38px; border-radius: 50%; flex: none; object-fit: cover; background: var(--border); }
   .logo.fallback { display: grid; place-items: center; font-size: 13px; font-weight: 700; color: var(--ink2); }
   .who { flex: 1; min-width: 0; }
+  .pick .who b { display: block; }
   .who b { display: block; }
   .who .meta { display: block; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .tag { font-size: 11px; font-weight: 600; color: var(--accent); margin-left: 6px; }
@@ -65,6 +66,26 @@
   button.primary { background: var(--accent); color: var(--accent-ink); border: 0; border-radius: 10px; padding: 12px 18px;
          font-size: 15px; font-weight: 600; cursor: pointer; white-space: nowrap; }
   button.primary:disabled { opacity: .5; cursor: default; }
+  /* bracket ballots (report week 14 on) */
+  .bracket { margin-top: 22px; }
+  .bracket.toilet { --accent: #a0662a; --you: #f7efe4; }
+  @media (prefers-color-scheme: dark) { .bracket.toilet { --accent: #d49a5a; --you: #2e2418; } }
+  .bracket h2 { font-size: 18px; margin: 0 0 2px; }
+  .bracket .how { color: var(--ink2); font-size: 13px; margin: 0 0 6px; }
+  .round { margin: 14px 0 6px; font-size: 12px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+  .match { background: var(--card); border: 1px solid var(--border); border-radius: 12px; margin-bottom: 8px; overflow: hidden; }
+  .pick { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 54px; padding: 8px 10px; margin: 0;
+          background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+  .pick + .pick { border-top: 1px solid var(--border); }
+  .pick.chosen { background: var(--you); box-shadow: inset 4px 0 0 var(--accent); }
+  .pick:disabled { cursor: default; }
+  .pick.tbd { color: var(--muted); font-style: italic; }
+  .pick.out { opacity: .5; }
+  .pick .seed { width: 20px; text-align: right; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; flex: none; }
+  .pick .mark { font-size: 12px; font-weight: 600; color: var(--accent); white-space: nowrap; text-align: right; }
+  .pick .pts { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--ink2); }
+  .summary { margin-top: 22px; }
+  .summary b { display: block; margin-bottom: 4px; }
 </style>
 </head>
 <body>
@@ -127,9 +148,10 @@ function render(data) {
   }
   if (!w.open) {
     $('sub').textContent = 'Voting as ' + data.voter;
-    return showNotice('Week ' + w.week + ' voting opens ' + w.opensLabel + '.',
+    return showNotice('Week ' + w.week + (w.mode === 'bracket' ? ' bracket' : '') + ' voting opens ' + w.opensLabel + '.',
                       'It closes ' + w.closesLabel + '. Same link every week.');
   }
+  if (data.mode === 'bracket') return renderBracket(data);
   $('sub').textContent = 'Week ' + w.week + ' ballot · voting as ' + data.voter + ' · closes ' + w.closesLabel;
   const note = el('p', 'note', data.saved
     ? 'Your saved ballot is loaded. Change it and resubmit any time before the deadline.'
@@ -146,6 +168,163 @@ function render(data) {
   $('bar').hidden = false;
   setStatus(data.saved ? 'Ballot saved. ' + turnoutText(data.turnout) : turnoutText(data.turnout));
   dirty = false;
+}
+
+// ---------------------------------------------------------------------------
+// Bracket ballot: pick every game left in the playoffs (winner advances) and the
+// toilet bowl (loser advances). Rounds already played show the real result.
+// ---------------------------------------------------------------------------
+let picks = {};
+
+const HOW = {
+  winner: 'Tap the team you think wins each game. Winners advance.',
+  loser: 'Tap the team you think LOSES each game. In the toilet bowl the loser advances, and whoever loses the final finishes last.',
+};
+
+function renderBracket(data) {
+  const w = data.window, br = data.bracket;
+  $('sub').textContent = 'Week ' + w.week + ' bracket · voting as ' + data.voter + ' · closes ' + w.closesLabel;
+  if (!br || !br.ready) {
+    return showNotice('The bracket isn\u2019t set yet.', (br && br.reason) || 'Check back in a few hours.');
+  }
+  picks = Object.assign({}, data.saved || {});
+  drawBracket();
+  $('bar').hidden = false;
+  setStatus(data.saved ? 'Bracket saved. ' + turnoutText(data.turnout) : pickStatus());
+  dirty = false;
+}
+
+// Each open game's two teams, from real results and this voter's earlier picks.
+// Drops any pick that can't happen anymore (its team was knocked out by a changed pick).
+function resolve() {
+  const out = {};
+  state.bracket.brackets.forEach(b => {
+    const adv = {};
+    b.matches.forEach(m => {
+      const a = m.a.from ? adv[m.a.from] : m.a.name;
+      const bb = m.b.from ? adv[m.b.from] : m.b.name;
+      if (!m.open) adv[m.id] = m.adv;
+      else {
+        if (picks[m.id] && picks[m.id] !== a && picks[m.id] !== bb) delete picks[m.id];
+        adv[m.id] = picks[m.id] || null;
+      }
+      out[m.id] = { a, b: bb };
+    });
+  });
+  return out;
+}
+
+function openMatches() {
+  return state.bracket.brackets.flatMap(b => b.matches.filter(m => m.open));
+}
+
+function pickStatus() {
+  const left = openMatches().filter(m => !picks[m.id]).length;
+  return left ? left + (left === 1 ? ' pick' : ' picks') + ' left' : 'All picked. Submit when ready.';
+}
+
+function sourceLabel(b, id) {
+  const m = b.matches.find(x => x.id === id);
+  const n = b.matches.filter(x => x.round === m.round).indexOf(m) + 1;
+  const many = b.matches.filter(x => x.round === m.round).length > 1;
+  return (b.advance === 'winner' ? 'Winner of ' : 'Loser of ') + m.label + (many ? ' game ' + n : '');
+}
+
+function drawBracket() {
+  const teams = {};
+  state.teams.forEach(t => { teams[t.name] = t; });
+  const sides = resolve();
+  const wrap = el('div');
+  wrap.appendChild(el('p', 'note', state.saved
+    ? 'Your saved bracket is loaded. Change any pick and resubmit before the deadline.'
+    : 'Pick every game that\u2019s left, then submit. You re-pick whatever\u2019s left each week until the season ends.'));
+  state.bracket.brackets.forEach(b => {
+    const sec = el('section', 'bracket' + (b.advance === 'loser' ? ' toilet' : ''));
+    sec.appendChild(el('h2', null, (b.advance === 'loser' ? '🚽 ' : '🏆 ') + b.title));
+    sec.appendChild(el('p', 'how', HOW[b.advance]));
+    let round = null;
+    b.matches.forEach(m => {
+      if (m.round !== round) {
+        round = m.round;
+        sec.appendChild(el('div', 'round', m.label + ' · Week ' + m.week + (m.open ? '' : ' · final')));
+      }
+      const card = el('div', 'match');
+      const names = sides[m.id];
+      [['a', names.a], ['b', names.b]].forEach(([side, name]) => {
+        card.appendChild(pickButton(b, m, side, name, teams));
+      });
+      sec.appendChild(card);
+    });
+    wrap.appendChild(sec);
+  });
+  const ends = {};
+  state.bracket.brackets.forEach(b => {
+    const f = b.matches.find(m => m.final);
+    if (f) ends[b.key] = f.open ? picks[f.id] : f.adv;
+  });
+  const sum = el('div', 'notice summary');
+  sum.appendChild(el('b', null, 'Your bracket'));
+  sum.appendChild(el('div', null, '🏆 Champion: ' + (ends.P || '—')));
+  sum.appendChild(el('div', null, '🚽 Last place: ' + (ends.T || '—')));
+  wrap.appendChild(sum);
+  $('content').replaceChildren(wrap);
+  $('submit').disabled = openMatches().some(m => !picks[m.id]);
+}
+
+function pickButton(b, m, side, name, teams) {
+  const btn = el('button', 'pick');
+  btn.type = 'button';
+  if (!name) {
+    const from = m[side].from;
+    btn.classList.add('tbd');
+    btn.disabled = true;
+    btn.appendChild(el('span', 'seed'));
+    btn.appendChild(el('span', 'who', from ? sourceLabel(b, from) + ' (pick it above)' : 'TBD'));
+    return btn;
+  }
+  const t = teams[name] || { name, record: '' };
+  const seed = (m[side].seed) || null;
+  btn.appendChild(el('span', 'seed', seed ? String(seed) : ''));
+  if (t.logo) {
+    const img = el('img', 'logo');
+    img.src = t.logo; img.alt = '';
+    img.onerror = () => img.replaceWith(fallback(name));
+    btn.appendChild(img);
+  } else btn.appendChild(fallback(name));
+  const who = el('span', 'who');
+  const nm = el('b', null, name);
+  if (name === state.voter) nm.appendChild(el('span', 'tag', 'you'));
+  who.appendChild(nm);
+  const meta = [t.record];
+  if (m[side].name && m.round > 1) meta.push('bye');
+  if (t.team) meta.push(t.team);
+  who.appendChild(el('span', 'meta', meta.filter(Boolean).join(' · ')));
+  btn.appendChild(who);
+  const mark = el('span', 'mark');
+  if (!m.open) {
+    btn.disabled = true;
+    if (m.score) btn.appendChild(el('span', 'pts', String(side === 'a' ? m.score.a : m.score.b)));
+    if (m.adv === name) {
+      btn.classList.add('chosen');
+      mark.textContent = m.final ? (b.advance === 'winner' ? 'Champion' : 'Last place') : 'advanced';
+    } else btn.classList.add('out');
+  } else {
+    btn.setAttribute('aria-pressed', picks[m.id] === name ? 'true' : 'false');
+    if (picks[m.id] === name) {
+      btn.classList.add('chosen');
+      mark.textContent = m.final
+        ? (b.advance === 'winner' ? '🏆 champ' : '🚽 last place')
+        : (b.advance === 'winner' ? 'wins ✓' : 'loses → advances');
+    }
+    btn.onclick = () => {
+      picks[m.id] = name;
+      drawBracket();
+      dirty = true;
+      setStatus('Unsaved changes · ' + pickStatus(), 'err');
+    };
+  }
+  btn.appendChild(mark);
+  return btn;
 }
 
 function row(t, isYou) {
@@ -238,11 +417,12 @@ async function api(opts) {
   }
 }
 
-function submitBallot(order) {
+// payload is {order} for a ranking or {picks} for a bracket.
+function submitBallot(payload) {
   return api({ url: EXEC_URL, init: {
     method: 'POST',
     headers: { 'Content-Type': 'text/plain;charset=utf-8' },   // simple request, no CORS preflight
-    body: JSON.stringify({ token: TOKEN, order }),
+    body: JSON.stringify(Object.assign({ token: TOKEN }, payload)),
   }});
 }
 
@@ -265,18 +445,22 @@ function loadBallot() {
 }
 
 $('submit').onclick = () => {
-  const order = [...$('list').children].map(li => li.dataset.name);
+  const bracket = state.mode === 'bracket';
+  const payload = bracket ? { picks } : { order: [...$('list').children].map(li => li.dataset.name) };
   $('submit').disabled = true;
   setStatus('Saving…');
-  submitBallot(order)
+  submitBallot(payload)
     .then(res => {
       $('submit').disabled = false;
       if (res.ok) {
         dirty = false;
+        if (bracket) state.saved = Object.assign({}, picks);
         setStatus('✓ Saved. You can change it until ' + res.window.closesLabel + '. ' + turnoutText(res.turnout), 'ok');
       } else if (res.error === 'closed') {
         render(Object.assign({}, state, { window: res.window }));
         setStatus('Voting closed before this was saved.', 'err');
+      } else if (bracket && res.missing && res.missing.length) {
+        setStatus('Some games still need a pick.', 'err');
       } else {
         setStatus("Couldn't save that ballot. Reload and try again.", 'err');
       }
